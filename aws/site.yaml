@@ -1,0 +1,121 @@
+# pashtoun.com on AWS: a private bucket behind CloudFront, and the role the deploy job uses.
+# How to apply it is in the README.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: A one-page public site
+
+Parameters:
+  Domain: { Type: String }
+  Bucket: { Type: String }
+  Certificate: { Type: String, Description: "ARN in us-east-1, for the domain and its www" }
+  ZoneId: { Type: String }
+  GitHubProvider: { Type: String }
+  GitHubSubject: { Type: String, Description: "The start of the subject GitHub signs for this repo" }
+
+Resources:
+  Pages:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref Bucket
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true }
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+
+  PagesPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Pages
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub ${Pages.Arn}/*
+            Condition: { StringEquals: { "aws:SourceArn": !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${Site}" } }
+          - Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt Pages.Arn, !Sub "${Pages.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  PagesAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig: { Name: !Ref Bucket, OriginAccessControlOriginType: s3, SigningBehavior: always, SigningProtocol: sigv4 }
+
+  DropWww:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub ${Bucket}-drop-www
+      AutoPublish: true
+      FunctionConfig: { Comment: Sends www to the bare domain, Runtime: cloudfront-js-2.0 }
+      FunctionCode: !Sub |
+        function handler(event) {
+          const request = event.request;
+          if (request.headers.host.value !== 'www.${Domain}') return request;
+          return { statusCode: 301, headers: { location: { value: 'https://${Domain}/' } } };
+        }
+
+  Site:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: !Ref Domain
+        Enabled: true
+        IPV6Enabled: true
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        Aliases: [!Ref Domain, !Sub "www.${Domain}"]
+        ViewerCertificate: { AcmCertificateArn: !Ref Certificate, SslSupportMethod: sni-only, MinimumProtocolVersion: TLSv1.2_2021 }
+        DefaultRootObject: index.html
+        Origins:
+          - Id: pages
+            DomainName: !GetAtt Pages.RegionalDomainName
+            OriginAccessControlId: !GetAtt PagesAccess.Id
+            S3OriginConfig: { OriginAccessIdentity: "" }
+        DefaultCacheBehavior:
+          TargetOriginId: pages
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6   # AWS's CachingOptimized
+          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03   # AWS's SecurityHeadersPolicy
+          FunctionAssociations: [{ EventType: viewer-request, FunctionARN: !GetAtt DropWww.FunctionARN }]
+        CustomErrorResponses:   # the bucket answers 403 for a page that is not there
+          - { ErrorCode: 403, ResponseCode: 404, ResponsePagePath: /index.html }
+
+  # Z2FDTNDATAQYW2 is CloudFront's own zone, the same for everyone.
+  Records:
+    Type: AWS::Route53::RecordSetGroup
+    Properties:
+      HostedZoneId: !Ref ZoneId
+      RecordSets:
+        - { Name: !Ref Domain, Type: A, AliasTarget: { DNSName: !GetAtt Site.DomainName, HostedZoneId: Z2FDTNDATAQYW2 } }
+        - { Name: !Ref Domain, Type: AAAA, AliasTarget: { DNSName: !GetAtt Site.DomainName, HostedZoneId: Z2FDTNDATAQYW2 } }
+        - { Name: !Sub "www.${Domain}", Type: A, AliasTarget: { DNSName: !GetAtt Site.DomainName, HostedZoneId: Z2FDTNDATAQYW2 } }
+        - { Name: !Sub "www.${Domain}", Type: AAAA, AliasTarget: { DNSName: !GetAtt Site.DomainName, HostedZoneId: Z2FDTNDATAQYW2 } }
+
+  # Only this repo's main branch can use it, and only to change the page.
+  Deploy:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${Bucket}-deploy
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Federated: !Ref GitHubProvider }
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub ${GitHubSubject}:ref:refs/heads/main
+      Policies:
+        - PolicyName: deploy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement: [{ Effect: Allow, Action: s3:PutObject, Resource: !Sub "${Pages.Arn}/index.html" }]
+
+Outputs:
+  DeployRole: { Value: !GetAtt Deploy.Arn }
+  CloudFrontAddress: { Value: !GetAtt Site.DomainName }

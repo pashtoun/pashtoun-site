@@ -42,4 +42,12 @@ Open `index.html` in any browser. That's it.
 
 ## Deployment
 
-The site is hosted on [Netlify](https://www.netlify.com), which publishes the `main` branch on every push. There's no build command, and the publish directory is the repository root.
+The site is on AWS: `index.html` in a private S3 bucket, with CloudFront in front. Every push to `main` runs `.github/workflows/deploy.yml`, which uploads the page. There's no build step, and no stored key: GitHub vouches for the job, and AWS lets it change that one file. A change shows within a minute or two.
+
+To undo a change, revert its commit on `main`.
+
+`aws/site.yaml` describes everything on AWS as one CloudFormation stack, `site-pashtoun-com`. After changing it, apply it with:
+
+    aws cloudformation deploy --stack-name site-pashtoun-com --template-file aws/site.yaml --capabilities CAPABILITY_NAMED_IAM
+
+The parameters keep the values they had. The domain's DNS zone, its certificate and GitHub's sign-in to AWS are shared with other sites, so they aren't part of this stack.
