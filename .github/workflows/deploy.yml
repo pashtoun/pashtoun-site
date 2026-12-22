@@ -1,5 +1,7 @@
 # Puts index.html up on every push to main. It holds no key: GitHub vouches for the job, and AWS lets
-# it change that one file. Needs three repo variables: AWS_DEPLOY_ROLE, AWS_REGION, SITE_BUCKET.
+# it change that one file. Needs two repo variables, AWS_REGION and SITE_BUCKET,
+# and one secret, AWS_DEPLOY_ROLE. The role is no key, but its name holds the AWS account number, and
+# this repo's logs are public.
 name: deploy
 
 on:
@@ -24,7 +26,7 @@ jobs:
           persist-credentials: false
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE }}
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE }}
           aws-region: ${{ vars.AWS_REGION }}
           mask-aws-account-id: true
       - name: Upload the page
