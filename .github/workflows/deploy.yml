@@ -1,0 +1,33 @@
+# Puts index.html up on every push to main. It holds no key: GitHub vouches for the job, and AWS lets
+# it change that one file. Needs three repo variables: AWS_DEPLOY_ROLE, AWS_REGION, SITE_BUCKET.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy
+
+jobs:
+  deploy:
+    if: vars.SITE_BUCKET != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Upload the page
+        env:
+          BUCKET: ${{ vars.SITE_BUCKET }}
+        run: aws s3 cp index.html "s3://$BUCKET/index.html" --content-type "text/html; charset=utf-8" --cache-control "public, max-age=60"
